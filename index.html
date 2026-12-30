@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Bilgi Kütüphanem</title>
+<meta name="claude:search" content="TYT ve AYT için bilgi kartı uygulaması. Matematik, fizik, kimya ve biyoloji kartları oluşturulur, dokununca çevrilir, kaydırınca sıradaki karta geçilir. Flashcard uygulaması.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Bilgi Kartları">
+<style>
+:root{box-sizing:border-box;color-scheme:light;--bg:#e8eefb;--card:#fff;--ink:#17244d;--muted:#56628a;--line:#c9d5f2;--main:#2743b8;--on:#fff;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#10162c;--card:#1b2445;--ink:#edf1ff;--muted:#a9b4da;--line:#34416f;--main:#9db0ff;--on:#10162c}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#10162c;--card:#1b2445;--ink:#edf1ff;--muted:#a9b4da;--line:#34416f;--main:#9db0ff;--on:#10162c}
+*{box-sizing:inherit}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Lexend,system-ui,sans-serif}
+main{max-width:440px;margin:auto;padding:20px 18px;display:flex;flex-direction:column;gap:14px}
+h1{font-size:1.5rem;margin:0}
+p{margin:0;color:var(--muted)}
+button,textarea{font:inherit;color:var(--ink);border:2px solid var(--line);background:var(--card);border-radius:12px}
+button{padding:12px 16px;cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
+button:focus-visible,textarea:focus-visible,.flip:focus-visible{outline:3px solid var(--main);outline-offset:2px}
+.back{align-self:flex-start;border:0;background:none;padding:4px 0;color:var(--main)}
+.big{padding:30px 20px;font-size:1.2rem;font-weight:600;text-align:left}
+.primary,[aria-pressed="true"]{background:var(--main);border-color:var(--main);color:var(--on)}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.subject{display:flex;justify-content:space-between;border-left:10px solid var(--c);text-align:left;padding:20px 16px}
+textarea{width:100%;min-height:96px;padding:12px;resize:vertical}
+label{font-weight:600}
+.flip{height:min(56vh,440px);perspective:1000px;touch-action:pan-y;cursor:pointer;user-select:none;-webkit-user-select:none}
+.inner{position:relative;height:100%;transform-style:preserve-3d;transition:transform .45s}
+.flip.on .inner{transform:rotateY(180deg)}
+.face{position:absolute;inset:0;backface-visibility:hidden;-webkit-backface-visibility:hidden;border-radius:16px;border-top:12px solid var(--c);background:var(--card) repeating-linear-gradient(transparent 0 31px,var(--line) 31px 32px);display:flex;flex-direction:column;padding:16px 20px;overflow:auto}
+.face span{margin:auto 0;text-align:center;font-size:1.3rem;line-height:32px;white-space:pre-wrap;overflow-wrap:anywhere}
+.face small{color:var(--muted)}
+.face img{flex:1;min-height:120px;width:100%;object-fit:contain;margin:8px 0;-webkit-user-drag:none}
+.face img~span{margin:0}
+input[type=file]{max-width:100%;font:inherit}
+.backface{transform:rotateY(180deg)}
+@media(prefers-reduced-motion:reduce){.inner{transition:none}}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script>
+const SUBJECTS=[["Matematik","#4565e8"],["Fizik","#e0872b"],["Kimya","#a14fc4"],["Biyoloji","#2a9d65"]];
+const LOCAL="bilgi-kartlari";
+let view="home",mode="lib",exam="TYT",subject="Matematik",index=0,cards=[],ready=false,db=null,idb=null,urls=[],note="",draft={q:"",a:""};
+const app=document.getElementById("app");
+
+function h(tag,props,...kids){const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e}
+const btn=(text,fn,cls="")=>h("button",{type:"button",className:cls,onclick:fn},text);
+function go(v){view=v;note="";render()}
+const list=()=>cards.filter(c=>c.exam===exam&&c.subject===subject).sort((a,b)=>a.time-b.time);
+
+async function shrink(file){
+  try{
+    const img=await createImageBitmap(file,{imageOrientation:"from-image"});
+    const k=Math.min(1,1400/Math.max(img.width,img.height));
+    const c=h("canvas",{width:Math.round(img.width*k),height:Math.round(img.height*k)});
+    const x=c.getContext("2d");x.fillStyle="#fff";x.fillRect(0,0,c.width,c.height);
+    x.drawImage(img,0,0,c.width,c.height);
+    return await new Promise((ok,no)=>c.toBlob(b=>b?ok(b):no(),"image/jpeg",.85));
+  }catch(e){return file}
+}
+const dropPhotos=ids=>Promise.all(ids.filter(Boolean).map(id=>assets?.delete(id).catch(()=>{})));
+const dataURL=b=>new Promise((ok,no)=>{const f=new FileReader();f.onload=()=>ok(f.result);f.onerror=no;f.readAsDataURL(b)});
+const assets={upload:async b=>({id:b}),delete:async()=>{}};
+const run=(m,fn)=>new Promise((ok,no)=>{const t=idb.transaction("cards",m),r=fn(t.objectStore("cards"));t.oncomplete=()=>ok(r&&r.result);t.onerror=t.onabort=()=>no(t.error)});
+const load=async()=>{cards=await run("readonly",s=>s.getAll())};
+async function addCard(card){
+  const id="c"+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+  await run("readwrite",s=>s.put({...card,id}));await load();
+}
+async function removeCard(id){await run("readwrite",s=>s.delete(id));await load();render()}
+async function backup(){
+  try{
+    const all=await Promise.all(cards.map(async c=>({...c,qImg:c.qImg&&await dataURL(c.qImg),aImg:c.aImg&&await dataURL(c.aImg)})));
+    const file=new File([JSON.stringify({cards:all})],"bilgi-yedek.json",{type:"application/json"});
+    if(navigator.canShare&&navigator.canShare({files:[file]})){
+      try{await navigator.share({files:[file]});return}catch(e){if(e.name==="AbortError")return}
+    }
+    h("a",{href:URL.createObjectURL(file),download:file.name}).click();
+  }catch(e){note="Yedek alınamadı. Tekrar dene.";render()}
+}
+async function restore(file){
+  try{
+    const list=JSON.parse(await file.text()).cards;
+    const photo=async u=>typeof u==="string"&&u.startsWith("data:image/")?(await fetch(u)).blob():undefined;
+    const ready_=await Promise.all(list.map(async c=>({...c,qImg:await photo(c.qImg),aImg:await photo(c.aImg)})));
+    await run("readwrite",s=>{ready_.forEach(c=>s.put(c))});await load();
+    note=list.length+" kart yüklendi.";
+  }catch(e){note="Bu dosya yüklenemedi. Uygulamadan aldığın yedek dosyasını seç."}
+  render();
+}
+function render(){
+  app.replaceChildren();
+  urls.forEach(u=>URL.revokeObjectURL(u));urls=[];
+  const add=(...n)=>app.append(...n);
+  const back=(to)=>add(btn("‹ Geri",()=>go(to),"back"));
+  if(view==="home"){
+    add(h("h1",{},"Bilgi kartlarım"),
+      btn("BİLGİ KÜTÜPHANEM",()=>{mode="lib";go("exam")},"big primary"),
+      btn("KART YARAT",()=>{mode="new";go("exam")},"big"));
+    if(ready) add(h("p",{},cards.length+" kart kayıtlı"+(db?"":" (yalnızca bu cihazda)")));
+    if(ready){
+      const f=h("input",{type:"file",accept:".json,application/json",hidden:true,onchange:()=>f.files[0]&&restore(f.files[0])});
+      add(h("div",{className:"row"},btn("Yedek al",backup),btn("Yedek yükle",()=>f.click())),f);
+    }
+    if(note) add(h("p",{role:"status"},note));
+  }else if(view==="exam"){
+    back("home");
+    add(h("h1",{},mode==="lib"?"Kütüphane":"Yeni kart"),...["TYT","AYT"].map(x=>btn(x,()=>{exam=x;go("subject")},"big")));
+  }else if(view==="subject"){
+    back("exam");
+    add(h("h1",{},exam+" dersleri"));
+    for(const [name,color] of SUBJECTS){
+      const n=cards.filter(c=>c.exam===exam&&c.subject===name).length;
+      const b=btn("",()=>{subject=name;index=0;draft={q:"",a:""};go(mode==="lib"?"cards":"form")},"subject");
+      b.style.setProperty("--c",color);
+      b.append(h("span",{},name),h("span",{},ready?n+" kart":"…"));
+      add(b);
+    }
+  }else if(view==="form"){
+    back("subject");
+    add(h("h1",{},exam+" "+subject));
+    const field=(key,text,hint)=>{
+      const t=h("textarea",{id:key,value:draft[key],placeholder:hint,maxLength:1000});
+      t.oninput=()=>draft[key]=t.value;
+      add(h("label",{htmlFor:key},text),t);
+      if(!assets) return;
+      const f=h("input",{type:"file",accept:"image/*"});
+      f.setAttribute("aria-label",text+" fotoğrafı");
+      const x=btn("Fotoğrafı kaldır",()=>{delete draft[key+"f"];f.value="";x.hidden=true},"back");
+      x.hidden=!draft[key+"f"];
+      f.onchange=()=>{draft[key+"f"]=f.files[0];x.hidden=!f.files[0]};
+      add(f,x);
+    };
+    field("q","Ön yüz (soru)","Kuşların diyaframı var mıdır?");
+    field("a","Arka yüz (cevap)","Yoktur.");
+    const msg=h("p",{role:"status"},note);
+    const save=btn("Kartı kaydet",async()=>{
+      const q=draft.q.trim(),a=draft.a.trim();
+      if((!q&&!draft.qf)||(!a&&!draft.af)){msg.textContent="Her iki yüze de yazı veya fotoğraf ekle.";return}
+      if(!ready){msg.textContent="Kartlar henüz yüklenmedi, birazdan tekrar dene.";return}
+      save.disabled=true;msg.textContent="Kaydediliyor…";
+      const card={exam,subject,q,a,time:Date.now()},d=draft;
+      try{
+        if(d.qf) card.qImg=(await assets.upload(await shrink(d.qf))).id;
+        if(d.af) card.aImg=(await assets.upload(await shrink(d.af))).id;
+        await addCard(card);
+        draft={q:"",a:""};note="Kart kaydedildi. Sıradakini yazabilirsin.";render();
+      }catch(e){await dropPhotos([card.qImg,card.aImg]);save.disabled=false;msg.textContent="Kart kaydedilemedi. Bağlantını kontrol et veya başka bir fotoğraf dene."}
+    },"primary");
+    add(save,msg);
+  }else{
+    back("subject");
+    add(h("h1",{},exam+" "+subject));
+    const items=list();
+    if(!ready){add(h("p",{},note||"Kartlar yükleniyor…"));return}
+    if(!items.length){add(h("p",{},"Bu derste henüz kart yok."),btn("İlk kartı yaz",()=>{mode="new";go("form")},"primary"));return}
+    index=Math.max(0,Math.min(index,items.length-1));
+    const c=items[index];
+    const face=(cls,label,text,img)=>{
+      const f=h("div",{className:"face "+cls},h("small",{},label));
+      if(img) f.append(h("img",{src:(urls.push(URL.createObjectURL(img)),urls[urls.length-1]),alt:label+" fotoğrafı",draggable:false}));
+      if(text) f.append(h("span",{},text));
+      return f;
+    };
+    const front=face("","Soru",c.q,c.qImg),rear=face("backface","Cevap",c.a,c.aImg);
+    rear.setAttribute("aria-hidden","true");
+    const card=h("div",{className:"flip",tabIndex:0,role:"button"},h("div",{className:"inner"},front,rear));
+    card.style.setProperty("--c",SUBJECTS.find(s=>s[0]===subject)[1]);
+    const flip=()=>{const on=card.classList.toggle("on");front.setAttribute("aria-hidden",on);rear.setAttribute("aria-hidden",!on)};
+    const step=d=>{const n=index+d;if(n>=0&&n<items.length){index=n;render();app.querySelector(".flip").focus({preventScroll:true})}};
+    let start=null;
+    card.onpointerdown=e=>start=[e.clientX,e.clientY];
+    card.onpointercancel=()=>start=null;
+    card.onpointerup=e=>{
+      if(!start)return;
+      const dx=e.clientX-start[0],dy=e.clientY-start[1];start=null;
+      if(Math.abs(dx)>50&&Math.abs(dx)>Math.abs(dy)) step(dx<0?1:-1);
+      else if(Math.abs(dx)<10&&Math.abs(dy)<10) flip();
+    };
+    card.onkeydown=e=>{
+      if(e.key===" "||e.key==="Enter"){e.preventDefault();flip()}
+      if(e.key==="ArrowRight")step(1);
+      if(e.key==="ArrowLeft")step(-1);
+    };
+    const prev=btn("Önceki",()=>step(-1)),next=btn("Sonraki",()=>step(1));
+    prev.disabled=index===0;next.disabled=index===items.length-1;
+    let sure=false;
+    const del=btn("Bu kartı sil",async()=>{
+      if(!sure){sure=true;del.textContent="Silmek için tekrar dokun";return}
+      del.disabled=true;
+      try{await removeCard(c.id);await dropPhotos([c.qImg,c.aImg])}catch(e){del.textContent="Silinemedi, tekrar dene";del.disabled=false}
+    },"back");
+    add(card,h("p",{},(index+1)+" / "+items.length+". Çevirmek için dokun, geçmek için kaydır."),h("div",{className:"row"},prev,next),del);
+  }
+}
+const refresh=()=>{if(view!=="form")render()};
+
+function init(){
+  render();
+  const fail=()=>{note="Kartlar açılamadı. Uygulamayı kapatıp tekrar aç.";render()};
+  const open=indexedDB.open("bilgi",1);
+  open.onupgradeneeded=()=>open.result.createObjectStore("cards",{keyPath:"id"});
+  open.onerror=fail;
+  open.onsuccess=async()=>{idb=open.result;try{await load();ready=true;render()}catch(e){fail()}};
+  if(navigator.storage&&navigator.storage.persist) navigator.storage.persist();
+  if("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+}
+init();
+</script>
+</body>
+</html>

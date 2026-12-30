@@ -1,0 +1,1 @@
+{"name": "Bilgi Kütüphanem", "short_name": "Bilgi Kartları", "start_url": "./", "display": "standalone", "background_color": "#e8eefb", "theme_color": "#2743b8", "icons": [{"src": "icon.png", "sizes": "512x512", "type": "image/png"}]}
